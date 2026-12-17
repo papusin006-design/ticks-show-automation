@@ -2,55 +2,51 @@
 import os
 import json
 import math
-import wave
 import random
-import asyncio
 import subprocess
+import urllib.request
+import urllib.error
 from pathlib import Path
 from datetime import datetime, timezone
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from google import genai
 from google.genai import types
-import edge_tts
 
-# ---------------- SETTINGS ----------------
+# ================= SETTINGS =================
 
-W, H = 720, 1280
-FPS = 24
-
+W, H, FPS = 720, 1280, 24
 MODEL = "gemini-3.8-flash"
-VOICE = "hi-IN-MadhurNeural"
-
-VOICE_RATE = "-5%"
-VOICE_PITCH = "-10Hz"
+ELEVEN_MODEL = "eleven_multilingual_v2"
 
 ROOT = Path(".")
 OUT = ROOT / "output"
 FRAMES = ROOT / "frames"
 AUDIO = OUT / "audio"
 
-OUT.mkdir(exist_ok=True)
-FRAMES.mkdir(exist_ok=True)
-AUDIO.mkdir(exist_ok=True)
+for folder in [OUT, FRAMES, AUDIO]:
+    folder.mkdir(parents=True, exist_ok=True)
 
-HISTORY_FILE = ROOT / "story_history.json"
 STORY_FILE = OUT / "story.json"
 VIDEO_FILE = OUT / "ticks_show_daily.mp4"
+HISTORY_FILE = ROOT / "story_history.json"
 
 BACKGROUNDS = [
     "village", "city", "forest", "room", "market",
     "river", "mountain", "school", "road"
 ]
 
-ACTIONS = ["talk", "walk", "run", "laugh", "sad", "point", "surprised"]
+ACTIONS = [
+    "talk", "walk", "run", "laugh",
+    "sad", "point", "surprised"
+]
 
 
 def run(command):
     subprocess.run(command, check=True)
 
 
-def get_font(size, bold=False):
+def font(size, bold=False):
     paths = [
         "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf"
         if bold else
@@ -59,88 +55,77 @@ def get_font(size, bold=False):
         if bold else
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
     ]
-
-    for path in paths:
-        if os.path.exists(path):
-            return ImageFont.truetype(path, size)
-
+    for p in paths:
+        if os.path.exists(p):
+            return ImageFont.truetype(p, size)
     return ImageFont.load_default()
 
 
-def load_history():
-    if HISTORY_FILE.exists():
-        try:
-            return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return []
+def history():
+    try:
+        return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return []
 
+
+# ================= STORY GENERATION =================
 
 def generate_story():
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError(
-            "GEMINI_API_KEY missing. Add it in GitHub Actions secrets."
-        )
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        raise RuntimeError("Missing GEMINI_API_KEY")
 
-    history = load_history()
+    old = history()
     previous = [
-        item.get("title", "") + " - " + item.get("idea", "")
-        for item in history[-15:]
+        x.get("title", "") + " " + x.get("idea", "")
+        for x in old[-15:]
     ]
 
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     prompt = f"""
-You are the original Hindi story writer for TICKS SHOW,
-a professional animated stickman storytelling channel.
+You write original Hindi stories for TICKS SHOW.
 
-Create ONE completely original Hindi story for today's episode.
-Date: {today}
+Create a fresh, entertaining story for Indian YouTube Shorts viewers.
 
-CATEGORY: MIXED
-Choose one suitable genre:
-comedy, horror, mystery, suspense, emotional, moral or adventure.
+Genre: mixed. Choose comedy, horror, mystery, suspense,
+emotional, moral or adventure.
 
 Requirements:
-- Story should be entertaining and understandable to Indian viewers.
-- Duration target: approximately 90 seconds of Hindi narration.
-- Use natural spoken Hindi, not formal textbook Hindi.
-- Approximately 165 to 195 Hindi words in total.
-- Strong opening hook in the first scene.
-- Interesting events, dialogue and a satisfying twist or ending.
-- No copied film, TV, book or internet story.
-- Keep one recurring main stickman character.
-- Give every scene a visually different setting where appropriate.
-- Exactly 9 scenes.
-- Each scene should have narration of around 17-23 words.
-- Make the story flow continuously between scenes.
-- Captions must be short and readable.
+- Around 90 seconds narration.
+- Exactly 9 connected scenes.
+- Around 17-23 Hindi words per scene.
+- Natural spoken Hindi and engaging dialogue.
+- Strong hook in the first scene.
+- Surprising and satisfying ending.
+- One consistent main stickman character.
+- Visually distinct locations.
+- Short Hindi captions.
+- Completely original story.
 
-Do not repeat these previous story ideas:
+Avoid repeating:
 {json.dumps(previous, ensure_ascii=False)}
-
-Return ONLY valid JSON in this structure:
-{{
-  "title": "Hindi story title",
-  "genre": "genre",
-  "idea": "one sentence summary",
-  "scenes": [
-    {{
-      "narration": "Hindi narration",
-      "caption": "short Hindi caption",
-      "background": "one allowed background",
-      "action": "one allowed action"
-    }}
-  ]
-}}
 
 Allowed backgrounds: {BACKGROUNDS}
 Allowed actions: {ACTIONS}
+
+Return only valid JSON:
+{{
+"title":"Hindi title",
+"genre":"genre",
+"idea":"short summary",
+"scenes":[
+{{
+"narration":"Hindi narration",
+"caption":"short Hindi caption",
+"background":"village",
+"action":"talk"
+}}
+]
+}}
 """
 
-    client = genai.Client(api_key=api_key)
-
+    client = genai.Client(api_key=key)
     response = client.models.generate_content(
         model=MODEL,
         contents=prompt,
@@ -153,7 +138,7 @@ Allowed actions: {ACTIONS}
     story = json.loads(response.text)
 
     if len(story.get("scenes", [])) != 9:
-        raise ValueError("AI did not return exactly 9 scenes.")
+        raise ValueError("Story must contain exactly 9 scenes")
 
     for scene in story["scenes"]:
         if scene.get("background") not in BACKGROUNDS:
@@ -161,36 +146,84 @@ Allowed actions: {ACTIONS}
         if scene.get("action") not in ACTIONS:
             scene["action"] = "talk"
         if not scene.get("narration") or not scene.get("caption"):
-            raise ValueError("A scene is missing narration or caption.")
+            raise ValueError("Scene text is missing")
 
     story["date"] = today
+
     STORY_FILE.write_text(
         json.dumps(story, ensure_ascii=False, indent=2),
         encoding="utf-8"
     )
 
-    history.append({
+    old.append({
         "date": today,
         "title": story["title"],
         "idea": story["idea"]
     })
 
     HISTORY_FILE.write_text(
-        json.dumps(history[-30:], ensure_ascii=False, indent=2),
+        json.dumps(old[-30:], ensure_ascii=False, indent=2),
         encoding="utf-8"
     )
 
     return story
 
 
-async def create_voice(text, path):
-    speaker = edge_tts.Communicate(
-        text=text,
-        voice=VOICE,
-        rate=VOICE_RATE,
-        pitch=VOICE_PITCH
+# ================= ELEVENLABS VOICE =================
+
+def create_voice(text, path, previous_text=""):
+    key = os.environ.get("ELEVENLABS_API_KEY")
+    voice_id = os.environ.get("ELEVENLABS_VOICE_ID")
+
+    if not key or not voice_id:
+        raise RuntimeError("ElevenLabs GitHub secrets are missing")
+
+    url = (
+        "https://api.elevenlabs.io/v1/text-to-speech/"
+        + voice_id
+        + "?output_format=mp3_44100_128"
     )
-    await speaker.save(str(path))
+
+    payload = {
+        "text": text,
+        "model_id": ELEVEN_MODEL,
+        "voice_settings": {
+            "stability": 0.48,
+            "similarity_boost": 0.80,
+            "style": 0.20,
+            "use_speaker_boost": True
+        }
+    }
+
+    if previous_text:
+        payload["previous_text"] = previous_text
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "xi-api-key": key,
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg"
+        },
+        method="POST"
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=180) as response:
+            audio = response.read()
+
+        if not audio:
+            raise RuntimeError("Empty ElevenLabs audio")
+
+        path.write_bytes(audio)
+        print("Voice generated:", path.name)
+
+    except urllib.error.HTTPError as e:
+        details = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"ElevenLabs error {e.code}: {details[:800]}"
+        )
 
 
 def audio_length(path):
@@ -203,194 +236,264 @@ def audio_length(path):
     return float(result.decode().strip())
 
 
-def create_background(kind, t, index):
-    colors = {
-        "village": (235, 177, 100),
-        "city": (45, 55, 95),
-        "forest": (20, 75, 55),
-        "room": (75, 65, 95),
-        "market": (180, 105, 65),
-        "river": (55, 130, 175),
-        "mountain": (95, 115, 145),
-        "school": (180, 155, 105),
-        "road": (70, 75, 85)
+# ================= CINEMATIC BACKGROUNDS =================
+
+def background(kind, t, scene_index):
+    palettes = {
+        "village": (170, 105, 65),
+        "city": (25, 35, 75),
+        "forest": (15, 55, 42),
+        "room": (65, 48, 82),
+        "market": (150, 75, 45),
+        "river": (25, 95, 145),
+        "mountain": (65, 85, 115),
+        "school": (145, 115, 75),
+        "road": (45, 48, 60)
     }
 
-    base = colors.get(kind, (40, 50, 70))
+    base = palettes.get(kind, (30, 40, 60))
     img = Image.new("RGB", (W, H), base)
     d = ImageDraw.Draw(img, "RGBA")
 
-    # Sky gradient
-    for y in range(0, 650, 8):
-        blend = y / 650
-        color = tuple(
-            int(base[i] * (1 - blend * 0.45) + 10 * blend)
+    # Atmospheric sky gradient
+    for y in range(0, 900, 5):
+        f = y / 900
+        col = tuple(
+            int(base[i] * (1 - f * .45) + 5 * f)
             for i in range(3)
         )
-        d.rectangle((0, y, W, y + 8), fill=color)
+        d.rectangle((0, y, W, y + 5), fill=col)
 
-    # Sun / moon
-    sun_x = 570 + int(math.sin(t * 0.4) * 12)
-    d.ellipse((sun_x-48, 125, sun_x+48, 221),
-              fill=(255, 218, 135, 230))
+    # Atmospheric sun/moon
+    sx = 560 + int(math.sin(t * .2) * 18)
+    d.ellipse(
+        (sx-55, 140, sx+55, 250),
+        fill=(255, 210, 145, 180)
+    )
 
     if kind == "village":
-        # Houses, roofs and trees
-        for x in (35, 260, 510):
-            d.rectangle((x, 430, x+150, 690),
-                        fill=(174, 105, 65))
-            d.polygon([(x-20, 435), (x+75, 340), (x+170, 435)],
-                      fill=(100, 48, 45))
-            d.rectangle((x+55, 530, x+100, 690),
-                        fill=(75, 43, 30))
-        for x in (190, 470, 665):
-            d.rectangle((x-8, 460, x+8, 720), fill=(80, 50, 30))
-            d.ellipse((x-55, 370, x+55, 510), fill=(40, 115, 60))
+        for x in [20, 260, 510]:
+            d.rectangle((x, 450, x+155, 790),
+                        fill=(175, 100, 65))
+            d.polygon(
+                [(x-20, 455), (x+75, 345), (x+175, 455)],
+                fill=(80, 40, 42)
+            )
+            d.rectangle((x+60, 570, x+105, 790),
+                        fill=(55, 35, 28))
+        for x in [170, 470, 680]:
+            d.rectangle((x-10, 460, x+10, 850),
+                        fill=(70, 42, 28))
+            d.ellipse((x-65, 340, x+70, 560),
+                      fill=(28, 100, 52))
 
     elif kind == "city":
-        for i, x in enumerate(range(0, W, 115)):
-            height = 250 + ((i * 79) % 300)
-            d.rectangle((x, 650-height, x+95, 650),
-                        fill=(25, 32, 55))
-            for wx in range(x+15, x+85, 25):
-                for wy in range(680-height, 620, 55):
-                    d.rectangle((wx, wy, wx+10, wy+18),
-                                fill=(255, 220, 125, 190))
+        for i, x in enumerate(range(-20, W, 100)):
+            height = 260 + (i * 79) % 330
+            d.rectangle(
+                (x, 850-height, x+85, 850),
+                fill=(18, 25, 45)
+            )
+            for wx in range(x+12, x+80, 23):
+                for wy in range(850-height+30, 820, 50):
+                    d.rectangle(
+                        (wx, wy, wx+9, wy+17),
+                        fill=(255, 205, 100, 190)
+                    )
 
     elif kind == "forest":
-        for x in range(-30, W+80, 110):
-            d.rectangle((x, 430, x+22, 850), fill=(75, 45, 30))
-            d.ellipse((x-65, 320, x+90, 570),
-                      fill=(22, 95, 52))
-            d.ellipse((x-40, 270, x+75, 480),
-                      fill=(30, 115, 60))
+        for x in range(-30, 800, 100):
+            d.rectangle((x, 430, x+25, 900),
+                        fill=(60, 35, 22))
+            d.ellipse((x-75, 280, x+100, 580),
+                      fill=(15, 80, 42))
+            d.ellipse((x-55, 230, x+80, 510),
+                      fill=(20, 105, 52))
 
     elif kind == "room":
-        d.rectangle((0, 400, W, 850), fill=(180, 150, 125))
-        d.rectangle((70, 470, 300, 670), fill=(65, 105, 145))
-        d.rectangle((380, 580, 650, 625), fill=(100, 55, 35))
-        d.rectangle((420, 625, 445, 790), fill=(70, 40, 30))
-        d.rectangle((600, 625, 625, 790), fill=(70, 40, 30))
+        d.rectangle((0, 450, W, 850), fill=(145, 112, 105))
+        d.rectangle((65, 490, 300, 690), fill=(45, 90, 135))
+        d.rectangle((390, 620, 650, 670), fill=(90, 48, 28))
+        d.rectangle((420, 670, 445, 830), fill=(55, 30, 20))
+        d.rectangle((600, 670, 625, 830), fill=(55, 30, 20))
 
     elif kind == "market":
-        for x in range(20, W, 175):
-            d.rectangle((x, 470, x+145, 750), fill=(175, 105, 65))
-            d.polygon([(x-10, 470), (x+72, 380), (x+155, 470)],
-                      fill=(185, 55, 65))
-            d.rectangle((x+15, 535, x+130, 560),
-                        fill=(245, 205, 130))
+        for x in range(0, W, 170):
+            d.rectangle((x+10, 470, x+150, 790),
+                        fill=(160, 90, 50))
+            d.polygon(
+                [(x, 475), (x+80, 365), (x+160, 475)],
+                fill=(170, 42, 58)
+            )
 
     elif kind == "river":
-        d.polygon([(0, 540), (720, 490), (720, 900), (0, 900)],
-                  fill=(35, 125, 190))
-        for y in range(590, 850, 65):
-            d.line((30, y, 650, y-20), fill=(160, 220, 245), width=4)
-        d.polygon([(0, 500), (200, 370), (360, 510)],
-                  fill=(55, 100, 65))
+        d.polygon(
+            [(0, 550), (720, 490), (720, 940), (0, 940)],
+            fill=(25, 110, 175)
+        )
+        for y in range(610, 900, 65):
+            d.line((20, y, 690, y-30),
+                   fill=(150, 210, 240), width=4)
 
     elif kind == "mountain":
-        d.polygon([(0, 650), (190, 240), (390, 650)],
-                  fill=(75, 95, 125))
-        d.polygon([(240, 650), (500, 210), (760, 650)],
-                  fill=(90, 110, 140))
-        d.polygon([(145, 340), (190, 240), (240, 345)],
-                  fill=(235, 240, 245))
-        d.polygon([(440, 310), (500, 210), (560, 315)],
-                  fill=(240, 240, 245))
+        d.polygon(
+            [(0, 750), (180, 260), (400, 750)],
+            fill=(65, 85, 115)
+        )
+        d.polygon(
+            [(250, 750), (500, 210), (780, 750)],
+            fill=(80, 100, 130)
+        )
+        d.polygon(
+            [(135, 380), (180, 260), (230, 385)],
+            fill=(235, 240, 245)
+        )
 
     elif kind == "school":
-        d.rectangle((80, 400, 640, 740), fill=(220, 190, 135))
-        d.polygon([(55, 410), (360, 270), (665, 410)],
-                  fill=(125, 55, 50))
-        d.rectangle((295, 520, 425, 740), fill=(95, 65, 40))
-        d.rectangle((140, 465, 245, 560), fill=(80, 145, 185))
-        d.rectangle((470, 465, 575, 560), fill=(80, 145, 185))
+        d.rectangle((75, 430, 645, 810),
+                    fill=(205, 175, 125))
+        d.polygon(
+            [(50, 440), (360, 290), (670, 440)],
+            fill=(110, 45, 45)
+        )
+        d.rectangle((300, 570, 420, 810),
+                    fill=(75, 50, 32))
 
     elif kind == "road":
-        d.polygon([(260, 450), (460, 450), (720, 950), (0, 950)],
-                  fill=(55, 55, 60))
-        for y in range(520, 900, 120):
-            d.rectangle((350, y, 370, y+55), fill=(245, 220, 150))
+        d.polygon(
+            [(250, 450), (470, 450), (780, 1000), (-60, 1000)],
+            fill=(42, 43, 48)
+        )
+        for y in range(550, 900, 120):
+            d.rectangle((350, y, 370, y+55),
+                        fill=(240, 215, 145))
 
-    # Ground
-    d.rectangle((0, 850, W, H), fill=(28, 35, 38, 255))
-    d.rectangle((0, 850, W, 870), fill=(110, 135, 100, 255))
+    # Foreground ground
+    d.rectangle((0, 900, W, H), fill=(20, 25, 30))
+    d.rectangle((0, 900, W, 920), fill=(75, 105, 70))
 
-    return img
+    # Cinematic vignette
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    od.rectangle((0, 0, W, 75), fill=(0, 0, 0, 85))
+    od.rectangle((0, H-120, W, H), fill=(0, 0, 0, 95))
+    img = Image.alpha_composite(img.convert("RGBA"), overlay)
+    return img.convert("RGB")
 
 
-def draw_character(d, t, action):
+# ================= CHARACTER ANIMATION =================
+
+def draw_character(draw, t, action, scene_index):
     cx = 360
-    bob = int(math.sin(t * 5) * 10)
-    cy = 720 + bob
+    bob = int(math.sin(t * 5) * 9)
 
-    white = (250, 250, 255)
+    if action == "run":
+        bob += int(abs(math.sin(t * 9)) * 18)
+
+    cy = 730 + bob
+    white = (248, 249, 255)
     dark = (12, 14, 22)
 
-    # Shadow
-    d.ellipse((cx-100, 1110, cx+100, 1140),
-              fill=(0, 0, 0, 100))
+    # Character shadow
+    draw.ellipse(
+        (cx-100, 1120, cx+100, 1150),
+        fill=(0, 0, 0, 110)
+    )
+
+    hy = cy - 70
 
     # Head
-    hy = cy - 70
-    d.ellipse((cx-72, hy-72, cx+72, hy+72),
-              fill=white, outline=dark, width=7)
+    draw.ellipse(
+        (cx-73, hy-73, cx+73, hy+73),
+        fill=white,
+        outline=dark,
+        width=8
+    )
 
-    # Face expressions
+    # Eyes
     if action == "sad":
-        d.ellipse((cx-38, hy-20, cx-20, hy+5), fill=dark)
-        d.ellipse((cx+20, hy-20, cx+38, hy+5), fill=dark)
-        d.arc((cx-28, hy+35, cx+30, hy+80),
-              190, 345, fill=dark, width=6)
+        draw.ellipse((cx-40, hy-20, cx-20, hy+5), fill=dark)
+        draw.ellipse((cx+20, hy-20, cx+40, hy+5), fill=dark)
+        draw.arc((cx-30, hy+25, cx+30, hy+85),
+                 190, 345, fill=dark, width=7)
+
     elif action == "surprised":
-        d.ellipse((cx-40, hy-28, cx-15, hy+5), fill=dark)
-        d.ellipse((cx+15, hy-28, cx+40, hy+5), fill=dark)
-        d.ellipse((cx-12, hy+25, cx+12, hy+55), fill=dark)
+        draw.ellipse((cx-42, hy-30, cx-14, hy+5), fill=dark)
+        draw.ellipse((cx+14, hy-30, cx+42, hy+5), fill=dark)
+        draw.ellipse((cx-13, hy+25, cx+13, hy+60), fill=dark)
+
     elif action == "laugh":
-        d.arc((cx-48, hy-30, cx-10, hy+10),
-              190, 350, fill=dark, width=7)
-        d.arc((cx+10, hy-30, cx+48, hy+10),
-              190, 350, fill=dark, width=7)
-        d.ellipse((cx-25, hy+20, cx+25, hy+60), fill=dark)
+        draw.arc((cx-45, hy-30, cx-10, hy+15),
+                 190, 350, fill=dark, width=7)
+        draw.arc((cx+10, hy-30, cx+45, hy+15),
+                 190, 350, fill=dark, width=7)
+        draw.ellipse((cx-27, hy+20, cx+27, hy+60), fill=dark)
+
     else:
-        d.ellipse((cx-38, hy-20, cx-20, hy+5), fill=dark)
-        d.ellipse((cx+20, hy-20, cx+38, hy+5), fill=dark)
-        d.arc((cx-28, hy+18, cx+28, hy+55),
-              5, 175, fill=dark, width=6)
+        draw.ellipse((cx-38, hy-20, cx-20, hy+5), fill=dark)
+        draw.ellipse((cx+20, hy-20, cx+38, hy+5), fill=dark)
+        draw.arc((cx-28, hy+20, cx+28, hy+55),
+                 5, 175, fill=dark, width=6)
 
     # Body
-    d.line((cx, cy, cx, cy+250), fill=white, width=13)
+    draw.line((cx, cy, cx, cy+245), fill=white, width=15)
 
-    swing = int(math.sin(t*5) * 30)
+    swing = int(math.sin(t*5) * 35)
 
     if action == "point":
-        d.line((cx, cy+65, cx-105, cy+155), fill=white, width=13)
-        d.line((cx, cy+65, cx+100, cy-35), fill=white, width=13)
-        d.line((cx+100, cy-35, cx+180, cy-70), fill=white, width=13)
+        draw.line((cx, cy+65, cx-100, cy+155),
+                  fill=white, width=14)
+        draw.line((cx, cy+65, cx+95, cy-30),
+                  fill=white, width=14)
+        draw.line((cx+95, cy-30, cx+180, cy-65),
+                  fill=white, width=14)
+
     elif action == "surprised":
-        d.line((cx, cy+65, cx-105, cy-15), fill=white, width=13)
-        d.line((cx, cy+65, cx+105, cy-15), fill=white, width=13)
+        draw.line((cx, cy+65, cx-105, cy-20),
+                  fill=white, width=14)
+        draw.line((cx, cy+65, cx+105, cy-20),
+                  fill=white, width=14)
+
     else:
-        d.line((cx, cy+65, cx-105, cy+145+swing), fill=white, width=13)
-        d.line((cx, cy+65, cx+105, cy+145-swing), fill=white, width=13)
+        draw.line(
+            (cx, cy+65, cx-105, cy+145+swing),
+            fill=white, width=14
+        )
+        draw.line(
+            (cx, cy+65, cx+105, cy+145-swing),
+            fill=white, width=14
+        )
 
-    step = int(math.sin(t*5) * 24)
-    d.line((cx, cy+250, cx-70+step, cy+420), fill=white, width=13)
-    d.line((cx, cy+250, cx+70-step, cy+420), fill=white, width=13)
-    d.line((cx-70+step, cy+420, cx-125+step, cy+420),
-           fill=white, width=13)
-    d.line((cx+70-step, cy+420, cx+125-step, cy+420),
-           fill=white, width=13)
+    step = int(math.sin(t*5)*30)
+
+    draw.line(
+        (cx, cy+245, cx-70+step, cy+420),
+        fill=white, width=15
+    )
+    draw.line(
+        (cx, cy+245, cx+70-step, cy+420),
+        fill=white, width=15
+    )
+    draw.line(
+        (cx-70+step, cy+420, cx-125+step, cy+420),
+        fill=white, width=15
+    )
+    draw.line(
+        (cx+70-step, cy+420, cx+125-step, cy+420),
+        fill=white, width=15
+    )
 
 
-def wrap_text(draw, text, fnt, max_width):
+# ================= SUBTITLES =================
+
+def wrap_text(draw, text, fnt, width):
     words = text.split()
     lines = []
     current = ""
 
     for word in words:
         test = (current + " " + word).strip()
-        if draw.textbbox((0, 0), test, font=fnt)[2] <= max_width:
+        if draw.textbbox((0, 0), test, font=fnt)[2] <= width:
             current = test
         else:
             if current:
@@ -404,126 +507,182 @@ def wrap_text(draw, text, fnt, max_width):
 
 
 def render_scene(scene, index, duration, start_frame):
-    font_caption = get_font(38, True)
-    font_brand = get_font(25, True)
+    caption_font = font(38, True)
+    brand_font = font(26, True)
+    small_font = font(22, True)
 
-    frames_count = max(1, int(duration * FPS))
+    count = max(1, round(duration * FPS))
 
-    for local_frame in range(frames_count):
-        t = local_frame / FPS
-        img = create_background(
+    for frame in range(count):
+        t = frame / FPS
+
+        img = background(
             scene["background"], t, index
-        )
+        ).convert("RGBA")
+
+        # Slight cinematic camera movement
+        zoom = 1.0 + 0.008 * math.sin(t * 0.8)
+        nw, nh = int(W * zoom), int(H * zoom)
+        img = img.resize((nw, nh), Image.Resampling.LANCZOS)
+        left = (nw-W)//2
+        top = (nh-H)//2
+        img = img.crop((left, top, left+W, top+H))
+
         d = ImageDraw.Draw(img, "RGBA")
 
         # Brand
         d.rounded_rectangle(
-            (28, 30, 250, 85), radius=20,
-            fill=(0, 0, 0, 155)
+            (25, 28, 250, 88),
+            radius=20,
+            fill=(0, 0, 0, 170)
         )
-        d.text((48, 42), "TICKS SHOW", font=font_brand,
-               fill=(255, 255, 255))
+        d.text(
+            (45, 42),
+            "TICKS SHOW",
+            font=brand_font,
+            fill=(255, 255, 255)
+        )
 
         # Scene caption
         d.rounded_rectangle(
-            (25, 125, 695, 305), radius=24,
+            (25, 125, 695, 310),
+            radius=25,
             fill=(0, 0, 0, 195),
-            outline=(255, 255, 255, 120), width=2
+            outline=(255, 255, 255, 120),
+            width=2
         )
 
-        lines = wrap_text(d, scene["caption"], font_caption, 610)
+        lines = wrap_text(
+            d, scene["caption"], caption_font, 610
+        )
+
         y = 165
         for line in lines:
-            box = d.textbbox((0, 0), line, font=font_caption)
-            x = (W - (box[2] - box[0])) // 2
-            d.text((x, y), line, font=font_caption,
-                   fill=(255, 255, 255))
+            box = d.textbbox((0, 0), line, font=caption_font)
+            x = (W-(box[2]-box[0]))//2
+            d.text(
+                (x, y),
+                line,
+                font=caption_font,
+                fill=(255, 255, 255)
+            )
             y += 52
 
-        draw_character(d, t, scene["action"])
+        draw_character(
+            d, t, scene["action"], index
+        )
 
-        # Episode number
-        d.text((25, 1200), f"DAILY STORY  |  SCENE {index+1}/9",
-               font=get_font(22, True), fill=(230, 230, 240))
+        d.text(
+            (25, 1200),
+            f"DAILY STORY  |  SCENE {index+1}/9",
+            font=small_font,
+            fill=(235, 235, 245)
+        )
 
-        frame_path = FRAMES / f"{start_frame + local_frame:06d}.jpg"
-        img.save(frame_path, quality=90)
+        frame_path = FRAMES / f"{start_frame+frame:06d}.jpg"
+        img.convert("RGB").save(
+            frame_path,
+            quality=92
+        )
+
+    return count
 
 
-def create_sound_effects(total_duration):
-    sample_rate = 44100
-    count = int(total_duration * sample_rate)
-    samples = [0.0] * count
+# ================= SOUND DESIGN =================
 
-    # Original short transition swooshes
-    for event in range(1, 9):
-        start = int((total_duration * event / 9) * sample_rate)
-        length = int(0.20 * sample_rate)
+def make_ambience(duration):
+    # Original low-volume atmospheric sound bed.
+    path = OUT / "ambience.wav"
 
-        for i in range(length):
-            pos = start + i
-            if pos >= count:
-                break
-            u = i / length
-            freq = 250 + 650 * u
-            envelope = (1-u) ** 2
-            samples[pos] += 0.12 * envelope * math.sin(
-                2 * math.pi * freq * i / sample_rate
-            )
-
-    path = OUT / "effects.wav"
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-
-        data = bytearray()
-        for value in samples:
-            value = max(-1, min(1, value))
-            data.extend(
-                int(value * 32767).to_bytes(2, "little", signed=True)
-            )
-        wf.writeframes(data)
+    run([
+        "ffmpeg", "-y",
+        "-f", "lavfi",
+        "-i", "anoisesrc=color=pink:amplitude=0.018:sample_rate=44100",
+        "-t", str(duration),
+        "-af", "lowpass=f=350,volume=0.65",
+        "-ac", "2",
+        str(path)
+    ])
 
     return path
 
 
+def make_swoosh(duration):
+    path = OUT / "swoosh.wav"
+
+    run([
+        "ffmpeg", "-y",
+        "-f", "lavfi",
+        "-i", "sine=frequency=500:sample_rate=44100",
+        "-t", str(duration),
+        "-af",
+        "afade=t=in:st=0:d=0.03,"
+        "afade=t=out:st=0.12:d=0.12,"
+        "volume=0.08",
+        str(path)
+    ])
+
+    return path
+
+
+# ================= FINAL VIDEO =================
+
 def main():
-    print("Creating a fresh original Hindi story...")
+    print("TICKS SHOW PRODUCTION STARTED")
+
     story = generate_story()
 
     print("Story:", story["title"])
     print("Genre:", story["genre"])
 
+    # Clear old frames to prevent stale frames in export.
+    for f in FRAMES.glob("*.jpg"):
+        f.unlink()
+
     audio_files = []
     durations = []
+    previous_text = ""
 
-    print("Generating Hindi neural voice scene by scene...")
+    print("Generating ElevenLabs Hindi narration...")
 
     for i, scene in enumerate(story["scenes"]):
         path = AUDIO / f"scene_{i:02d}.mp3"
-        asyncio.run(create_voice(scene["narration"], path))
+
+        create_voice(
+            scene["narration"],
+            path,
+            previous_text
+        )
+
         audio_files.append(path)
         durations.append(audio_length(path))
+        previous_text = scene["narration"]
 
     total_duration = sum(durations)
-    print("Narration duration:", round(total_duration, 1), "seconds")
 
-    print("Rendering different animated locations...")
+    print("Voice duration:", round(total_duration, 2))
+
+    # Render every scene
     frame_number = 0
 
-    for i, scene in enumerate(story["scenes"]):
-        render_scene(
-            scene, i, durations[i], frame_number
-        )
-        frame_number += max(1, int(durations[i] * FPS))
+    print("Rendering animated scenes...")
 
-    # Join narration segments in story order
+    for i, scene in enumerate(story["scenes"]):
+        count = render_scene(
+            scene,
+            i,
+            durations[i],
+            frame_number
+        )
+        frame_number += count
+
+    # Concatenate voice files
     concat_file = OUT / "audio_list.txt"
+
     concat_file.write_text(
         "".join(
-            f"file '{path.resolve()}'\n"
-            for path in audio_files
+            f"file '{p.resolve()}'\n"
+            for p in audio_files
         ),
         encoding="utf-8"
     )
@@ -532,41 +691,50 @@ def main():
 
     run([
         "ffmpeg", "-y",
-        "-f", "concat", "-safe", "0",
+        "-f", "concat",
+        "-safe", "0",
         "-i", str(concat_file),
         "-c:a", "pcm_s16le",
         str(voice_joined)
     ])
 
-    effects = create_sound_effects(total_duration)
-    mixed = OUT / "final_audio.wav"
+    # Sound design
+    ambience = make_ambience(total_duration)
+    swoosh = make_swoosh(total_duration)
+
+    # Mix narration and ambience
+    final_audio = OUT / "final_audio.wav"
 
     run([
         "ffmpeg", "-y",
         "-i", str(voice_joined),
-        "-i", str(effects),
+        "-stream_loop", "-1",
+        "-i", str(ambience),
+        "-i", str(swoosh),
         "-filter_complex",
         "[0:a]volume=1.0[v];"
-        "[1:a]volume=0.45[s];"
-        "[v][s]amix=inputs=2:duration=first:normalize=0[a]",
+        "[1:a]volume=0.16[bg];"
+        "[2:a]volume=0.25[fx];"
+        "[v][bg][fx]amix=inputs=3:"
+        "duration=first:normalize=0[a]",
         "-map", "[a]",
         "-c:a", "pcm_s16le",
-        str(mixed)
+        str(final_audio)
     ])
 
-    print("Exporting final 9:16 video...")
+    print("Exporting final Shorts video...")
 
     run([
         "ffmpeg", "-y",
         "-framerate", str(FPS),
         "-i", str(FRAMES / "%06d.jpg"),
-        "-i", str(mixed),
+        "-i", str(final_audio),
         "-map", "0:v:0",
         "-map", "1:a:0",
         "-vf", "scale=720:1280,format=yuv420p",
         "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-crf", "20",
+        "-preset", "medium",
+        "-crf", "19",
         "-c:a", "aac",
         "-b:a", "192k",
         "-shortest",
@@ -575,9 +743,10 @@ def main():
     ])
 
     print("SUCCESS:", VIDEO_FILE)
-    print("Story title:", story["title"])
-    print("Video length:", round(total_duration, 1), "seconds")
+    print("TITLE:", story["title"])
+    print("DURATION:", round(total_duration, 2))
 
 
 if __name__ == "__main__":
     main()
+            

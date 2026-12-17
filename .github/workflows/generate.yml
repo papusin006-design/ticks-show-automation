@@ -16,7 +16,7 @@ concurrency:
 jobs:
   generate:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -34,17 +34,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Generate daily story and video
+      - name: Generate Ticks Show video
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
         run: python main.py
 
-      - name: Save story history to repository
+      - name: Save story history
         run: |
           git config user.name "Ticks Show Bot"
           git config user.email "actions@users.noreply.github.com"
@@ -52,7 +54,7 @@ jobs:
           git diff --cached --quiet || git commit -m "Update daily story history"
           git push
 
-      - name: Upload final video and story
+      - name: Upload final video
         uses: actions/upload-artifact@v4
         with:
           name: ticks-show-daily-episode
